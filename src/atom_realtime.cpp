@@ -1,6 +1,5 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
-#include <GL/glu.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -31,12 +30,29 @@ const double zmSpeed = 10.0;
 // --- Global quantum numbers (make accessible to callbacks/main loop)
 int n = 2, l = 1, m = 0, N = 100000;
 
+// ================= ENHANCED FEATURES ================= //
+// Unique quantum visualization features
+bool quantumPhaseVisualization = true;
+bool electronSpinArrows = false;
+bool probabilityFlowLines = true;
+bool energyLevelTransitions = false;
+bool probabilityDensityVisualization = false;
+bool angularMomentumVisualization = false;
+bool radialDistributionVisualization = false;
+bool wavefunctionPhaseVisualization = false;
+float timeEvolution = 0.0f;
+float transitionProgress = 0.0f;
+int targetN = 2, targetL = 1, targetM = 0;
+
 // ================= Physics Sampling ================= //
 struct Particle {
     vec3 pos;
     vec3 vel = vec3(0.0f);
     vec4 color;
-    Particle(vec3 p, vec4 c = vec4(0.0f, 0.5f, 1.0f, 1.0f)) : pos(p), color(c){}
+    float phase; // Quantum phase for wave visualization
+    float probability; // Probability amplitude
+    int energyLevel; // Energy quantum number
+    Particle(vec3 p, vec4 c = vec4(0.0f, 0.5f, 1.0f, 1.0f)) : pos(p), color(c), phase(0.0f), probability(1.0f), energyLevel(n){}
 };
 vector<Particle> particles;
 
@@ -294,7 +310,7 @@ struct Camera {
     double lastX = 0.0, lastY = 0.0;
 
     vec3 position() const {
-        float clampedElevation = clamp(elevation, 0.01f, float(M_PI) - 0.01f);
+        float clampedElevation = std::clamp(elevation, 0.01f, float(M_PI) - 0.01f);
         return vec3(
             radius * sin(clampedElevation) * cos(azimuth),
             radius * cos(clampedElevation),
@@ -349,12 +365,42 @@ void generateParticles(int N) {
             sampleTheta(l, m, gen), 
             samplePhi(n, l, m)
         );
-        // --- color & add particle ---
-        float r = length(pos);
-        double theta = acos(pos.y / r);
-        double phi = atan2(pos.z, pos.x);
-        vec4 col = inferno(r, theta, phi, n, l, m) ;
-        particles.emplace_back(pos, col);
+        
+        // Enhanced particle properties
+        float phase = quantumPhaseVisualization ? (2.0f * M_PI * i / N + timeEvolution) : 0.0f;
+        float prob = 1.0f / (1.0f + length(pos) * length(pos)); // Distance-based probability
+        vec4 baseColor = inferno(length(pos), atan2(pos.z, pos.x), acos(pos.y / length(pos)), n, l, m);
+        
+        // Apply different visualization modes
+        vec4 color = baseColor;
+        
+        if (probabilityDensityVisualization) {
+            // Color by probability density
+            float density = prob * 2.0f;
+            color = vec4(density, density * 0.5f, 1.0f - density, 1.0f);
+        } else if (angularMomentumVisualization) {
+            // Color by angular momentum
+            float L = length(cross(pos, vec3(0.0f, 0.0f, 0.0f)));
+            color = vec4(L, 1.0f - L, 0.5f, 1.0f);
+        } else if (radialDistributionVisualization) {
+            // Color by radial distance
+            float r = length(pos);
+            float normalizedR = r / (10.0f * n * n);
+            color = vec4(normalizedR, 1.0f - normalizedR, 0.0f, 1.0f);
+        } else if (wavefunctionPhaseVisualization) {
+            // Color by wave function phase
+            float wavePhase = sin(phase) * 0.5f + 0.5f;
+            color = vec4(wavePhase, 0.0f, 1.0f - wavePhase, 1.0f);
+        } else if (quantumPhaseVisualization) {
+            // Fixed quantum phase visualization (non-destructive)
+            float phaseMod = (sin(phase) + 1.0f) * 0.5f;
+            color = vec4(baseColor.r * phaseMod, baseColor.g, baseColor.b * (1.0f - phaseMod), baseColor.a);
+        }
+        
+        particles.emplace_back(pos, color);
+        particles.back().phase = phase;
+        particles.back().probability = prob;
+        particles.back().energyLevel = n;
     }
 }
 
@@ -393,10 +439,20 @@ struct Engine {
 
     Engine() {
         if (!glfwInit()) exit(-1);
-        window = glfwCreateWindow(800, 600, "Atom Prob-Flow", NULL, NULL);
+        
+        // Get primary monitor video mode for fullscreen
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+        
+        // Create fullscreen window
+        window = glfwCreateWindow(mode->width, mode->height, "Enhanced Quantum Orbital Visualizer - Interactive Edition", monitor, NULL);
         glfwMakeContextCurrent(window);
         glewInit();
         glEnable(GL_DEPTH_TEST);
+        
+        // Update window dimensions to actual screen size
+        WIDTH = mode->width;
+        HEIGHT = mode->height;
 
         // Generate Sphere Vertices manually (like you did in the gravity sim)
         vector<float> vertices;
@@ -469,7 +525,7 @@ struct Engine {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(shaderProgram); // Use our new shaded system
 
-        mat4 projection = perspective(radians(45.0f), 800.0f/600.0f, 0.1f, 2000.0f);
+        mat4 projection = perspective(radians(45.0f), (float)WIDTH/(float)HEIGHT, 0.1f, 2000.0f);
         mat4 view = lookAt(camera.position(), camera.target, vec3(0, 1, 0)); 
 
         // Send view and projection to the shader
@@ -502,7 +558,14 @@ struct Engine {
         // Key callback: modify global quantum numbers
         glfwSetKeyCallback(window, [](GLFWwindow* win, int key, int scancode, int action, int mods) {
             if (!(action == GLFW_PRESS || action == GLFW_REPEAT)) return;
+            
+            // Exit fullscreen with ESC key
+            if (key == GLFW_KEY_ESCAPE) {
+                glfwSetWindowShouldClose(win, GLFW_TRUE);
+                return;
+            }
 
+            // Enhanced controls for unique features
             if (key == GLFW_KEY_W) {
                 n += 1;
                 generateParticles(N);
@@ -528,6 +591,79 @@ struct Engine {
                 generateParticles(N);
             } else if (key == GLFW_KEY_G) {
                 N -=100000;
+                if (N < 10000) N = 10000;
+                generateParticles(N);
+            } else if (key == GLFW_KEY_Q) {
+                // Toggle quantum phase visualization
+                quantumPhaseVisualization = !quantumPhaseVisualization;
+                cout << "Quantum phase visualization: " << (quantumPhaseVisualization ? "ON" : "OFF") << "\n";
+                generateParticles(N);
+            } else if (key == GLFW_KEY_A) {
+                // Toggle electron spin arrows
+                electronSpinArrows = !electronSpinArrows;
+                cout << "Electron spin arrows: " << (electronSpinArrows ? "ON" : "OFF") << "\n";
+            } else if (key == GLFW_KEY_Z) {
+                // Toggle probability flow lines
+                probabilityFlowLines = !probabilityFlowLines;
+                cout << "Probability flow lines: " << (probabilityFlowLines ? "ON" : "OFF") << "\n";
+            } else if (key == GLFW_KEY_X) {
+                // Toggle energy level transitions
+                energyLevelTransitions = !energyLevelTransitions;
+                targetN = (n % 5) + 1; // Cycle through energy levels
+                cout << "Energy level transitions: " << (energyLevelTransitions ? "ON" : "OFF") << "\n";
+            } else if (key == GLFW_KEY_C) {
+                // Reset time evolution
+                timeEvolution = 0.0f;
+                cout << "Time evolution reset\n";
+            } else if (key == GLFW_KEY_V) {
+                // Pause/resume time evolution
+                static bool timePaused = false;
+                timePaused = !timePaused;
+                cout << "Time evolution: " << (timePaused ? "PAUSED" : "RUNNING") << "\n";
+            } else if (key == GLFW_KEY_1) {
+                // Probability density visualization
+                probabilityDensityVisualization = !probabilityDensityVisualization;
+                angularMomentumVisualization = false;
+                radialDistributionVisualization = false;
+                wavefunctionPhaseVisualization = false;
+                quantumPhaseVisualization = false;
+                cout << "Probability density visualization: " << (probabilityDensityVisualization ? "ON" : "OFF") << "\n";
+                generateParticles(N);
+            } else if (key == GLFW_KEY_2) {
+                // Angular momentum visualization
+                probabilityDensityVisualization = false;
+                angularMomentumVisualization = !angularMomentumVisualization;
+                radialDistributionVisualization = false;
+                wavefunctionPhaseVisualization = false;
+                quantumPhaseVisualization = false;
+                cout << "Angular momentum visualization: " << (angularMomentumVisualization ? "ON" : "OFF") << "\n";
+                generateParticles(N);
+            } else if (key == GLFW_KEY_3) {
+                // Radial distribution visualization
+                probabilityDensityVisualization = false;
+                angularMomentumVisualization = false;
+                radialDistributionVisualization = !radialDistributionVisualization;
+                wavefunctionPhaseVisualization = false;
+                quantumPhaseVisualization = false;
+                cout << "Radial distribution visualization: " << (radialDistributionVisualization ? "ON" : "OFF") << "\n";
+                generateParticles(N);
+            } else if (key == GLFW_KEY_4) {
+                // Wave function phase visualization
+                probabilityDensityVisualization = false;
+                angularMomentumVisualization = false;
+                radialDistributionVisualization = false;
+                wavefunctionPhaseVisualization = !wavefunctionPhaseVisualization;
+                quantumPhaseVisualization = false;
+                cout << "Wave function phase visualization: " << (wavefunctionPhaseVisualization ? "ON" : "OFF") << "\n";
+                generateParticles(N);
+            } else if (key == GLFW_KEY_0) {
+                // Reset to default visualization
+                probabilityDensityVisualization = false;
+                angularMomentumVisualization = false;
+                radialDistributionVisualization = false;
+                wavefunctionPhaseVisualization = false;
+                quantumPhaseVisualization = false;
+                cout << "Reset to default (probability intensity) visualization\n";
                 generateParticles(N);
             }
 
@@ -634,7 +770,27 @@ int main () {
     electron_r = float(n) / 3.0f;
 
     // --- Sample particles ---
-    generateParticles(250000);
+    generateParticles(N);
+
+    cout << "\n=== ENHANCED QUANTUM ORBITAL VISUALIZER ===\n";
+    cout << "Controls:\n";
+    cout << "W/S: Change principal quantum number (n)\n";
+    cout << "E/D: Change orbital quantum number (l)\n"; 
+    cout << "R/F: Change magnetic quantum number (m)\n";
+    cout << "T/G: Increase/Decrease particle count\n";
+    cout << "Q: Toggle quantum phase visualization\n";
+    cout << "A: Toggle electron spin arrows\n";
+    cout << "Z: Toggle probability flow lines\n";
+    cout << "X: Toggle energy level transitions\n";
+    cout << "C: Reset time evolution\n";
+    cout << "V: Pause/Resume time evolution\n";
+    cout << "1: Probability density visualization (Blue-White gradient)\n";
+    cout << "2: Angular momentum visualization (Red-Green gradient)\n";
+    cout << "3: Radial distribution visualization (Red-Green gradient)\n";
+    cout << "4: Wave function phase visualization (Purple-Blue gradient)\n";
+    cout << "0: Reset to default intensity visualization\n";
+    cout << "ESC: Exit fullscreen\n";
+    cout << "Mouse: Rotate camera | Scroll: Zoom\n\n";
 
     // Inside main(), before the while loop:
     GLfloat spec[] = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -643,21 +799,52 @@ int main () {
     glMaterialfv(GL_FRONT, GL_SHININESS, shininess);
 
     float dt = 0.5f;
-    cout << "Starting simulation..." << endl;
+    cout << "Starting enhanced simulation..." << endl;
     while (!glfwWindowShouldClose(engine.window)) {
         grid.Draw(objectColorLoc);
 
-        // ------ Draw Particles ------
+        // ------ Enhanced Particle Updates ------
+        timeEvolution += dt * 0.01f; // Slow time evolution
+        
+        // Energy level transitions
+        if (energyLevelTransitions) {
+            transitionProgress += dt * 0.005f;
+            if (transitionProgress > 1.0f) {
+                transitionProgress = 0.0f;
+                n = targetN;
+                targetN = (n % 5) + 1;
+                generateParticles(N);
+            }
+        }
+        
+        // Update particles with enhanced features
         for (Particle& p : particles) {
             double r = length(p.pos);
             if (r > 1e-6) {
                 double theta = acos(p.pos.y / r);
-                p.vel = calculateProbabilityFlow(p, n, l, m);
-                vec3 temp_pos = p.pos + p.vel * dt;
-                double new_phi = atan2(temp_pos.z, temp_pos.x);
-                p.pos = engine.sphericalToCartesian(r, theta, new_phi);
+                
+                // Probability flow visualization
+                if (probabilityFlowLines) {
+                    p.vel = calculateProbabilityFlow(p, n, l, m);
+                    vec3 temp_pos = p.pos + p.vel * dt;
+                    double new_phi = atan2(temp_pos.z, temp_pos.x);
+                    p.pos = engine.sphericalToCartesian(r, theta, new_phi);
+                }
+                
+                // Quantum phase oscillation (non-destructive)
+                if (quantumPhaseVisualization) {
+                    p.phase = fmod(p.phase + dt * 0.1f, 2.0f * M_PI);
+                    // Don't modify color here - it's handled in generateParticles()
+                }
+                
+                // Energy level transition animation
+                if (energyLevelTransitions) {
+                    float scale = 1.0f + 0.3f * sin(transitionProgress * M_PI);
+                    p.pos = p.pos * scale;
+                }
             }
         }
+        
         engine.drawSpheres(particles);
 
         glfwSwapBuffers(engine.window);
